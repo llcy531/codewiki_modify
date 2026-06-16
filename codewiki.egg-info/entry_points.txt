@@ -1,0 +1,2 @@
+[console_scripts]
+codewiki = codewiki.cli.main:cli
