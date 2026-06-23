@@ -6,7 +6,7 @@
 
 **问题**：对大仓库（如 transformers，18,748 个组件 / 4,014 个叶子节点）这是**数小时级**的开销——瓶颈是 Phase 2 对每个组件**串行**调一次 LLM 生成摘要（实测外推 ~3.3 小时），Phase 3 更贵。
 
-**本次目标**：给定一条漏洞 trace（source→sink），**只判定 sink 落在 CodeWiki 划分的哪个模块**，并产出与 CodeWiki 原生 `module_tree.json` 同结构的局部模块树。不跑全量，把时间从数小时压到**秒级**。
+**本次目标**：给定一条漏洞 trace，输入是**漏洞触发位置**（trace 全路径上的节点——source / 中间 / sink 对应的组件），**判定这些漏洞点落在 CodeWiki 划分的哪个模块**，并产出与 CodeWiki 原生 `module_tree.json` 同结构的局部模块树。不跑全量，把时间从数小时压到**秒级**。
 
 ---
 
@@ -14,7 +14,9 @@
 
 CodeWiki 的 `cluster_modules()` 本就接受任意 `leaf_nodes` 列表，那个数小时瓶颈来自“全量 4,014 组件 + 逐个串行摘要”。
 
-**关键洞察**：只要把输入换成「source→sink 邻域的几十个组件」，**复用同一套** `format_cluster_prompt` + `call_llm` + `<GROUPED_COMPONENTS>` 解析，就是天然的局部聚类——**1 次 LLM 调用、秒级**，且产出的模块名是 CodeWiki 原生风格（非 deepwiki）。
+**关键洞察**：只要把输入换成「**漏洞触发位置**(trace 全路径节点对应的组件)及其邻域的几十个组件」，**复用同一套** `format_cluster_prompt` + `call_llm` + `<GROUPED_COMPONENTS>` 解析，就是天然的局部聚类——**1 次 LLM 调用、秒级**，且产出的模块名是 CodeWiki 原生风格（非 deepwiki）。
+
+> 种子(seed)= trace 图里**所有**节点(source / 中间 / sink)映射到的组件,不是只取 sink；sink 仅在最后用于强制定位与标注。
 
 依赖图（Phase 1，70s）**构建一次并缓存**，所有 trace 复用，无 per-trace 成本。
 
@@ -45,10 +47,11 @@ CodeWiki 的 `cluster_modules()` 本就接受任意 `leaf_nodes` 列表，那个
 
 > 说明：`classify.py / scoring.py / report.py / module_map.py / labeler.py / impact.py / batch.py` 是早期“业务影响判定”探索阶段的产物（曾用 deepwiki 的 `project_modules.json`）。**最终方案（locate + 局部聚类 + overview）不使用 deepwiki**，这些文件保留但不在主路径上。
 
-### 3.3 FQN 映射规则
+### 3.3 输入(种子)与 FQN 映射规则
 
-- trace 节点 `fqn`（如 `src.transformers.models.rag.retrieval_rag.LegacyIndex._load_passages`，方法级）→ CodeWiki 组件（类级 `…LegacyIndex`）：**逐段去尾**直到命中依赖图的 key。
-- `file_missing` 的退化 sink（`fqn` 形如 `文件名:行号`，不在图里）→ 无法解析，标注 `note`，跳过。这是 trace 数据本身的局限。
+- **输入是「漏洞触发位置」**:`_trace_seeds`(`locate.py`)收集 trace 图里**所有**节点(source / 中间 / sink)对应的组件作为种子集,局部邻域从整条路径长出来,而非只从 sink。sink 仅额外用于 `must_assign`(强制定位)和 `sink_module_path`(标注落点)。
+- trace 节点 `fqn`(如 `src.transformers.models.rag.retrieval_rag.LegacyIndex._load_passages`,方法级)→ CodeWiki 组件(类级 `…LegacyIndex`):**逐段去尾**直到命中依赖图的 key。
+- `file_missing` 的退化节点(`fqn` 形如 `文件名:行号`,不在图里)→ 无法解析,标注 `note`,跳过。这是 trace 数据本身的局限。
 
 ---
 
